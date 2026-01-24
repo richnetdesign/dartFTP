@@ -146,6 +146,18 @@ final ftpConnect = FTPConnect.withBackend(backend, user: 'user', pass: 'pass');
 await ftpConnect.connect();
 final listing = await ftpConnect.listDirectoryContent();
 ```
+### libcurl backend (list-only)
+```dart
+final backend = CurlFTPBackend(
+  host: 'example.com',
+  securityType: SecurityType.ftps,
+  verifyCertificate: false,
+);
+final ftpConnect = FTPConnect.withBackend(backend, user: 'user', pass: 'pass');
+await ftpConnect.connect();
+final listing = await ftpConnect.listDirectoryContent();
+```
+Requires `libcurl` on the target platform.
 
 ## Paramaters
 
