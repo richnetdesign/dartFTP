@@ -137,6 +137,16 @@ ftpConnect.existFile('test1.txt');
 ftpConnect.deleteFile('test2.zip');
 ```
 
+## Custom backend (FFI/native FTPS)
+If your server requires TLS session reuse on the data channel, you can provide
+your own backend (for example via FFI to OpenSSL/libcurl) and plug it in:
+```dart
+final backend = MyNativeFtpBackend(host: 'example.com', user: 'user');
+final ftpConnect = FTPConnect.withBackend(backend, user: 'user', pass: 'pass');
+await ftpConnect.connect();
+final listing = await ftpConnect.listDirectoryContent();
+```
+
 ## Paramaters
 
 |  Properties | Description                                           |

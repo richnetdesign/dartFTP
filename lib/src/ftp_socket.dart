@@ -13,6 +13,7 @@ class FTPSocket {
   final SecurityType securityType;
   final SecurityContext _securityContext;
   final bool secureDataChannel;
+  final DataSocketConnector? dataSocketConnector;
   late RawSocket _socket;
   TransferMode transferMode = TransferMode.passive;
   TransferType _transferType = TransferType.auto;
@@ -27,9 +28,11 @@ class FTPSocket {
     this.timeout, {
     SecurityContext? securityContext,
     bool secureDataChannel = true,
-  }) : _securityContext =
+    DataSocketConnector? dataSocketConnector,
+  })  : _securityContext =
             securityContext ?? SecurityContext(withTrustedRoots: true),
-       secureDataChannel = secureDataChannel;
+        secureDataChannel = secureDataChannel,
+        dataSocketConnector = dataSocketConnector;
 
   /// Set current transfer type of socket
   ///
@@ -92,6 +95,19 @@ class FTPSocket {
 
   Future<Socket> openDataSocket(int port) {
     final timeoutDuration = Duration(seconds: timeout);
+    final connector = dataSocketConnector;
+    if (connector != null) {
+      return connector(
+        DataSocketRequest(
+          host: host,
+          port: port,
+          securityType: securityType,
+          securityContext: _securityContext,
+          timeout: timeoutDuration,
+          secureDataChannel: secureDataChannel,
+        ),
+      );
+    }
     if (securityType == SecurityType.ftp || !secureDataChannel) {
       return Socket.connect(host, port, timeout: timeoutDuration);
     }
@@ -237,7 +253,8 @@ class FTPSocket {
     if (response.code == 522 && message.contains('session reuse required')) {
       return FTPConnectException(
         'Data channel requires TLS session reuse, which is not supported by this client. '
-        'Disable require_ssl_reuse on the FTP server or use a server that allows non-reused sessions.',
+        'Disable require_ssl_reuse on the FTP server, use a server that allows non-reused sessions, '
+        'or provide a dataSocketConnector that performs session reuse.',
         response.message,
       );
     }
