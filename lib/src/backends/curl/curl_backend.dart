@@ -500,6 +500,11 @@ DynamicLibrary _openLibrary(String? libraryPath) {
   if (libraryPath != null) {
     return DynamicLibrary.open(libraryPath);
   }
+  try {
+    return DynamicLibrary.open('package:ftpconnect/libcurl.dart');
+  } catch (_) {
+    // Fall back to platform paths.
+  }
   if (Platform.isWindows) {
     return DynamicLibrary.open('libcurl.dll');
   }
