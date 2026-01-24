@@ -31,6 +31,33 @@ class DataSocketRequest {
 typedef DataSocketConnector = Future<Socket> Function(
     DataSocketRequest request);
 
+/// Options for constructing a custom FTP backend.
+class FTPBackendOptions {
+  final String host;
+  final int port;
+  final SecurityType securityType;
+  final Logger? logger;
+  final bool showLog;
+  final SecurityContext? securityContext;
+  final int timeout;
+  final bool secureDataChannel;
+  final DataSocketConnector? dataSocketConnector;
+
+  const FTPBackendOptions({
+    required this.host,
+    required this.port,
+    required this.securityType,
+    required this.logger,
+    required this.showLog,
+    required this.securityContext,
+    required this.timeout,
+    required this.secureDataChannel,
+    required this.dataSocketConnector,
+  });
+}
+
+typedef FTPBackendFactory = FTPBackend Function(FTPBackendOptions options);
+
 /// Custom FTP backend for servers requiring non-standard TLS handling.
 ///
 /// Implement this to provide a full FTP client via FFI or external bindings.
@@ -70,8 +97,17 @@ abstract class FTPBackend {
 class FTPConnect {
   final String _user;
   final String _pass;
-  final FTPBackend? _backend;
+  late final FTPBackend? _backend;
   FTPSocket? _socket;
+
+  static FTPBackendFactory? _defaultBackendFactory;
+
+  static void setDefaultBackendFactory(FTPBackendFactory? factory) {
+    _defaultBackendFactory = factory;
+  }
+
+  static FTPBackendFactory? get defaultBackendFactory =>
+      _defaultBackendFactory;
 
   /// Create a FTP Client instance
   ///
@@ -96,12 +132,29 @@ class FTPConnect {
     bool secureDataChannel = true,
     DataSocketConnector? dataSocketConnector,
   })  : _user = user,
-        _pass = pass,
-        _backend = null {
-    port ??= securityType == SecurityType.ftps ? 990 : 21;
+        _pass = pass {
+    final resolvedPort = port ?? (securityType == SecurityType.ftps ? 990 : 21);
+    final backendFactory = _defaultBackendFactory;
+    if (backendFactory != null) {
+      _backend = backendFactory(
+        FTPBackendOptions(
+          host: host,
+          port: resolvedPort,
+          securityType: securityType,
+          logger: logger,
+          showLog: showLog,
+          securityContext: securityContext,
+          timeout: timeout,
+          secureDataChannel: secureDataChannel,
+          dataSocketConnector: dataSocketConnector,
+        ),
+      );
+      return;
+    }
+    _backend = null;
     _socket = FTPSocket(
       host,
-      port,
+      resolvedPort,
       securityType,
       logger ?? Logger(isEnabled: showLog),
       timeout,
@@ -116,8 +169,9 @@ class FTPConnect {
     String user = 'anonymous',
     String pass = '',
   })  : _user = user,
-        _pass = pass,
-        _backend = backend;
+        _pass = pass {
+    _backend = backend;
+  }
 
   set transferMode(TransferMode pTransferMode) {
     final backend = _backend;

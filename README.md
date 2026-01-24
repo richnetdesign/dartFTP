@@ -159,6 +159,26 @@ final listing = await ftpConnect.listDirectoryContent();
 ```
 Requires `libcurl` on the target platform.
 
+Native assets hook:
+- Linux: uses system `libcurl.so.4`.
+- Windows: place `native/windows/libcurl.dll` to bundle it (or rely on system).
+- Android: place `native/android/<abi>/libcurl.so` (e.g., `arm64-v8a`).
+
+### Default backend factory
+To keep the original `FTPConnect(...)` API while defaulting to libcurl:
+```dart
+FTPConnect.setDefaultBackendFactory((options) {
+  return CurlFTPBackend(
+    host: options.host,
+    port: options.port,
+    securityType: options.securityType,
+    verifyCertificate: false,
+    secureDataChannel: options.secureDataChannel,
+    timeout: Duration(seconds: options.timeout),
+  );
+});
+```
+
 ## Paramaters
 
 |  Properties | Description                                           |
