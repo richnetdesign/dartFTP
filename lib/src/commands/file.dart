@@ -77,8 +77,7 @@ class FTPFile {
     // Data Transfer Socket
     int lPort = Utils.parsePort(response.message, _socket.supportIPV6);
     _socket.logger.log('Opening DataSocket to Port $lPort');
-    final Socket dataSocket = await Socket.connect(_socket.host, lPort,
-        timeout: Duration(seconds: _socket.timeout));
+    final Socket dataSocket = await _socket.openDataSocket(lPort);
     // Test if second socket connection accepted or not
     response = await _socket.readResponse();
     //some server return two lines 125 and 226 for transfer finished
@@ -91,27 +90,66 @@ class FTPFile {
     _socket.logger.log('Start downloading...');
     var sink = fLocalFile.openWrite(mode: FileMode.writeOnly);
     var received = 0;
-    await dataSocket.listen((data) {
-      sink.add(data);
-      if (onProgress != null) {
-        received += data.length;
-        var percent = ((received / fileSize) * 100).toStringAsFixed(2);
-        //in case that the file size is 0, then pass directly 100
-        double percentVal = double.tryParse(percent) ?? 100;
-        if (percentVal.isInfinite || percentVal.isNaN) percentVal = 100;
-        onProgress(percentVal, received, fileSize);
-      }
-    }).asFuture();
+    final completer = Completer<void>();
+    Timer? timer;
 
-    await dataSocket.close();
-    await sink.flush();
-    await sink.close();
+    void resetTimer() {
+      timer?.cancel();
+      timer = Timer(Duration(seconds: _socket.timeout), () {
+        dataSocket.destroy();
+        if (!completer.isCompleted) {
+          completer.completeError(
+            FTPConnectException('Timeout reached for DataSocket transfer'),
+          );
+        }
+      });
+    }
+
+    late final StreamSubscription<List<int>> subscription;
+    subscription = dataSocket.listen(
+      (data) {
+        resetTimer();
+        sink.add(data);
+        if (onProgress != null) {
+          received += data.length;
+          var percent = ((received / fileSize) * 100).toStringAsFixed(2);
+          //in case that the file size is 0, then pass directly 100
+          double percentVal = double.tryParse(percent) ?? 100;
+          if (percentVal.isInfinite || percentVal.isNaN) percentVal = 100;
+          onProgress(percentVal, received, fileSize);
+        }
+      },
+      onDone: () {
+        timer?.cancel();
+        if (!completer.isCompleted) {
+          completer.complete();
+        }
+      },
+      onError: (error, stackTrace) {
+        timer?.cancel();
+        if (!completer.isCompleted) {
+          completer.completeError(error, stackTrace);
+        }
+      },
+      cancelOnError: true,
+    );
+
+    resetTimer();
+    try {
+      await completer.future;
+    } finally {
+      timer?.cancel();
+      await subscription.cancel();
+      await dataSocket.close();
+      await sink.flush();
+      await sink.close();
+    }
 
     if (!isTransferCompleted) {
       //Test if All data are well transferred
       response = await _socket.readResponse();
       if (!response.isSuccessCode()) {
-        throw FTPConnectException('Transfer Error.', response.message);
+        throw _socket.transferError(response);
       }
     }
 
@@ -142,7 +180,7 @@ class FTPFile {
     // Data Transfer Socket
     int iPort = Utils.parsePort(response.message, _socket.supportIPV6);
     _socket.logger.log('Opening DataSocket to Port $iPort');
-    final Socket dataSocket = await Socket.connect(_socket.host, iPort);
+    final Socket dataSocket = await _socket.openDataSocket(iPort);
     //Test if second socket connection accepted or not
     response = await _socket.readResponse();
     //some server return two lines 125 and 226 for transfer finished
@@ -180,7 +218,7 @@ class FTPFile {
       // Test if All data are well transferred
       response = await _socket.readResponse();
       if (!response.isSuccessCode()) {
-        throw FTPConnectException('Transfer Error.', response.message);
+        throw _socket.transferError(response);
       }
     }
 

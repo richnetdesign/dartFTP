@@ -11,13 +11,25 @@ class FTPSocket {
   final Logger logger;
   final int timeout;
   final SecurityType securityType;
+  final SecurityContext _securityContext;
+  final bool secureDataChannel;
   late RawSocket _socket;
   TransferMode transferMode = TransferMode.passive;
   TransferType _transferType = TransferType.auto;
   ListCommand listCommand = ListCommand.mlsd;
   bool supportIPV6 = false;
 
-  FTPSocket(this.host, this.port, this.securityType, this.logger, this.timeout);
+  FTPSocket(
+    this.host,
+    this.port,
+    this.securityType,
+    this.logger,
+    this.timeout, {
+    SecurityContext? securityContext,
+    bool secureDataChannel = true,
+  }) : _securityContext =
+            securityContext ?? SecurityContext(withTrustedRoots: true),
+       secureDataChannel = secureDataChannel;
 
   /// Set current transfer type of socket
   ///
@@ -78,6 +90,21 @@ class FTPSocket {
     return readResponse();
   }
 
+  Future<Socket> openDataSocket(int port) {
+    final timeoutDuration = Duration(seconds: timeout);
+    if (securityType == SecurityType.ftp || !secureDataChannel) {
+      return Socket.connect(host, port, timeout: timeoutDuration);
+    }
+
+    return SecureSocket.connect(
+      host,
+      port,
+      timeout: timeoutDuration,
+      context: _securityContext,
+      onBadCertificate: (certificate) => true,
+    );
+  }
+
   /// Send a command [cmd] to the FTP Server
   /// if [waitResponse] the function waits for the reply, other wise return ''
   void sendCommandWithoutWaitingResponse(String cmd) async {
@@ -98,6 +125,7 @@ class FTPSocket {
           host,
           port,
           timeout: timeout,
+          context: _securityContext,
           onBadCertificate: (certificate) => true,
         );
       } else {
@@ -127,13 +155,16 @@ class FTPSocket {
         }
       }
 
-      _socket = await RawSecureSocket.secure(_socket,
-          onBadCertificate: (certificate) => true);
+      _socket = await RawSecureSocket.secure(
+        _socket,
+        context: _securityContext,
+        onBadCertificate: (certificate) => true,
+      );
     }
 
     if ([SecurityType.ftpes, SecurityType.ftps].contains(securityType)) {
       await sendCommand('PBSZ 0');
-      await sendCommand('PROT P');
+      await sendCommand(secureDataChannel ? 'PROT P' : 'PROT C');
     }
 
     // Send Username
@@ -199,6 +230,19 @@ class FTPSocket {
         break;
     }
     _transferType = pTransferType;
+  }
+
+  FTPConnectException transferError(FTPReply response) {
+    final message = response.message.toLowerCase();
+    if (response.code == 522 && message.contains('session reuse required')) {
+      return FTPConnectException(
+        'Data channel requires TLS session reuse, which is not supported by this client. '
+        'Disable require_ssl_reuse on the FTP server or use a server that allows non-reused sessions.',
+        response.message,
+      );
+    }
+
+    return FTPConnectException('Transfer Error.', response.message);
   }
 
   // Disconnect from the FTP Server

@@ -55,8 +55,7 @@ class FTPDirectory {
 
     // Data transfer socket
     int iPort = Utils.parsePort(response.message, _socket.supportIPV6);
-    Socket dataSocket = await Socket.connect(_socket.host, iPort,
-        timeout: Duration(seconds: _socket.timeout));
+    final Socket dataSocket = await _socket.openDataSocket(iPort);
     //Test if second socket connection accepted or not
     response = await _socket.readResponse();
     //some server return two lines 125 and 226 for transfer finished
@@ -66,16 +65,18 @@ class FTPDirectory {
     }
 
     List<int> lstDirectoryListing = [];
-    await dataSocket.listen((Uint8List data) {
-      lstDirectoryListing.addAll(data);
-    }).asFuture();
-
-    await dataSocket.close();
+    try {
+      await _readDataWithTimeout(dataSocket, (Uint8List data) {
+        lstDirectoryListing.addAll(data);
+      });
+    } finally {
+      await dataSocket.close();
+    }
 
     if (!isTransferCompleted) {
       response = await _socket.readResponse();
       if (!response.isSuccessCode()) {
-        throw FTPConnectException('Transfer Error.', response.message);
+        throw _socket.transferError(response);
       }
     }
 
@@ -90,6 +91,55 @@ class FTPDirectory {
     });
 
     return lstFTPEntries;
+  }
+
+  Future<void> _readDataWithTimeout(
+    Socket dataSocket,
+    void Function(Uint8List data) onData,
+  ) async {
+    final completer = Completer<void>();
+    Timer? timer;
+
+    void resetTimer() {
+      timer?.cancel();
+      timer = Timer(Duration(seconds: _socket.timeout), () {
+        dataSocket.destroy();
+        if (!completer.isCompleted) {
+          completer.completeError(
+            FTPConnectException('Timeout reached for DataSocket transfer'),
+          );
+        }
+      });
+    }
+
+    late final StreamSubscription<Uint8List> subscription;
+    subscription = dataSocket.listen(
+      (data) {
+        resetTimer();
+        onData(data);
+      },
+      onDone: () {
+        timer?.cancel();
+        if (!completer.isCompleted) {
+          completer.complete();
+        }
+      },
+      onError: (error, stackTrace) {
+        timer?.cancel();
+        if (!completer.isCompleted) {
+          completer.completeError(error, stackTrace);
+        }
+      },
+      cancelOnError: true,
+    );
+
+    resetTimer();
+    try {
+      await completer.future;
+    } finally {
+      timer?.cancel();
+      await subscription.cancel();
+    }
   }
 
   Future<List<String>> directoryContentNames() async {

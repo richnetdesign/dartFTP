@@ -22,6 +22,7 @@ class FTPConnect {
   /// [pass]: Password if not anonymous login
   /// [debug]: Enable Debug Logging
   /// [timeout]: Timeout in seconds to wait for responses
+  /// [secureDataChannel]: Enable TLS for data channel when using FTPS/FTPES
   FTPConnect(
     String host, {
     int? port,
@@ -30,7 +31,9 @@ class FTPConnect {
     bool showLog = false,
     SecurityType securityType = SecurityType.ftp,
     Logger? logger,
+    SecurityContext? securityContext,
     int timeout = 30,
+    bool secureDataChannel = true,
   })  : _user = user,
         _pass = pass {
     port ??= securityType == SecurityType.ftps ? 990 : 21;
@@ -40,6 +43,8 @@ class FTPConnect {
       securityType,
       logger ?? Logger(isEnabled: showLog),
       timeout,
+      securityContext: securityContext,
+      secureDataChannel: secureDataChannel,
     );
   }
 
