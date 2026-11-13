@@ -1,3 +1,4 @@
+import '../../common/ftp_enums.dart';
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
@@ -6,11 +7,11 @@ import 'dart:typed_data';
 import 'package:ffi/ffi.dart';
 import 'package:path/path.dart' as p;
 
-import '../../ftp_entry.dart';
-import '../../ftp_exceptions.dart';
-import '../../ftp_reply.dart';
-import '../../ftpconnect_base.dart';
-import '../../commands/file.dart' show FileProgress;
+import '../../common/ftp_entry.dart';
+import '../../common/ftp_exceptions.dart';
+import '../../ftp/ftp_reply.dart';
+import '../../ftp/ftpconnect_base.dart';
+import '../../common/file_transfer_client.dart' show FileProgress;
 
 class CurlFTPBackend implements FTPBackend {
   CurlFTPBackend({
@@ -22,10 +23,8 @@ class CurlFTPBackend implements FTPBackend {
     this.timeout = const Duration(seconds: 30),
     DynamicLibrary? library,
     String? libraryPath,
-  })  : port = port ?? (securityType == SecurityType.ftps ? 990 : 21),
-        _bindings = _CurlBindings(
-          library ?? _openLibrary(libraryPath),
-        );
+  }) : port = port ?? (securityType == SecurityType.ftps ? 990 : 21),
+       _bindings = _CurlBindings(library ?? _openLibrary(libraryPath));
 
   final String host;
   final int port;
@@ -82,30 +81,25 @@ class CurlFTPBackend implements FTPBackend {
     if (trimmed.isEmpty) {
       throw FTPConnectException('Command cannot be empty');
     }
-    return _withHandle(
-      _buildUrlForDirectory(_currentDirectory),
-      (handle) {
-        final quote = _buildQuote([trimmed]);
-        try {
-          _bindings.setoptPointer(
-              handle, _CurlOption.quote, quote.list);
-          _bindings.setoptLong(handle, _CurlOption.noBody, 1);
-          _bindings.setoptLong(handle, _CurlOption.noProgress, 1);
-          final result = _bindings.easyPerform(handle);
-          if (result != _CurlCode.ok) {
-            throw FTPConnectException(
-              'Curl custom command failed',
-              _bindings.errorString(result),
-            );
-          }
-          final code = _bindings.getinfoLong(
-              handle, _CurlInfo.responseCode);
-          return FTPReply(code == 0 ? 200 : code, 'OK');
-        } finally {
-          quote.dispose();
+    return _withHandle(_buildUrlForDirectory(_currentDirectory), (handle) {
+      final quote = _buildQuote([trimmed]);
+      try {
+        _bindings.setoptPointer(handle, _CurlOption.quote, quote.list);
+        _bindings.setoptLong(handle, _CurlOption.noBody, 1);
+        _bindings.setoptLong(handle, _CurlOption.noProgress, 1);
+        final result = _bindings.easyPerform(handle);
+        if (result != _CurlCode.ok) {
+          throw FTPConnectException(
+            'Curl custom command failed',
+            _bindings.errorString(result),
+          );
         }
-      },
-    );
+        final code = _bindings.getinfoLong(handle, _CurlInfo.responseCode);
+        return FTPReply(code == 0 ? 200 : code, 'OK');
+      } finally {
+        quote.dispose();
+      }
+    });
   }
 
   @override
@@ -118,8 +112,9 @@ class CurlFTPBackend implements FTPBackend {
     if (!fFile.existsSync()) {
       throw FTPConnectException('Local file does not exist', fFile.path);
     }
-    final remoteName =
-        sRemoteName.isNotEmpty ? sRemoteName : p.basename(fFile.path);
+    final remoteName = sRemoteName.isNotEmpty
+        ? sRemoteName
+        : p.basename(fFile.path);
     if (remoteName.isEmpty) {
       throw FTPConnectException('Remote filename cannot be empty');
     }
@@ -127,22 +122,20 @@ class CurlFTPBackend implements FTPBackend {
     final url = _buildUrlForPath(resolved);
     final fileSize = fFile.lengthSync();
     final raf = fFile.openSync(mode: FileMode.read);
-    final context = _CurlFileReadContext(
-      raf,
-      fileSize,
-      onProgress,
-    );
+    final context = _CurlFileReadContext(raf, fileSize, onProgress);
     final dataPtr = calloc<Uint8>(1).cast<Void>();
     _uploadContexts[dataPtr.address] = context;
     try {
-      return _withHandle(url, (handle) {
+      return _withHandle<bool>(url, (handle) {
         _bindings.setoptLong(handle, _CurlOption.upload, 1);
         _bindings.setoptPointer(
-            handle, _CurlOption.readFunction, _readCallbackPtr.cast<Void>());
+          handle,
+          _CurlOption.readFunction,
+          _readCallbackPtr.cast<Void>(),
+        );
         _bindings.setoptPointer(handle, _CurlOption.readData, dataPtr);
         _bindings.setoptLong(handle, _CurlOption.noProgress, 1);
-        _bindings.setoptOffT(
-            handle, _CurlOption.inFileSizeLarge, fileSize);
+        _bindings.setoptOffT(handle, _CurlOption.inFileSizeLarge, fileSize);
         final result = _bindings.easyPerform(handle);
         if (result != _CurlCode.ok) {
           throw FTPConnectException(
@@ -177,19 +170,17 @@ class CurlFTPBackend implements FTPBackend {
     }
     final url = _buildUrlForPath(resolved);
     final raf = fFile.openSync(mode: FileMode.write);
-    final context = _CurlFileWriteContext(
-      raf,
-      fileSize,
-      onProgress,
-    );
+    final context = _CurlFileWriteContext(raf, fileSize, onProgress);
     final dataPtr = calloc<Uint8>(1).cast<Void>();
     _downloadContexts[dataPtr.address] = context;
     try {
-      return _withHandle(url, (handle) {
+      return _withHandle<bool>(url, (handle) {
+        _bindings.setoptPointer(handle, _CurlOption.writeData, dataPtr);
         _bindings.setoptPointer(
-            handle, _CurlOption.writeData, dataPtr);
-        _bindings.setoptPointer(
-            handle, _CurlOption.writeFunction, _fileWriteCallbackPtr.cast<Void>());
+          handle,
+          _CurlOption.writeFunction,
+          _fileWriteCallbackPtr.cast<Void>(),
+        );
         _bindings.setoptLong(handle, _CurlOption.noProgress, 1);
         final result = _bindings.easyPerform(handle);
         if (result != _CurlCode.ok) {
@@ -297,15 +288,14 @@ class CurlFTPBackend implements FTPBackend {
     }
     final resolved = _resolvePath(sFilename);
     final url = _buildUrlForPath(resolved);
-    return _withHandle(url, (handle) {
+    return _withHandle<int>(url, (handle) {
       _bindings.setoptLong(handle, _CurlOption.noBody, 1);
       _bindings.setoptLong(handle, _CurlOption.noProgress, 1);
       final result = _bindings.easyPerform(handle);
       if (result != _CurlCode.ok) {
         return -1;
       }
-      return _bindings.getinfoOffT(
-          handle, _CurlInfo.contentLengthDownloadT);
+      return _bindings.getinfoOffT(handle, _CurlInfo.contentLengthDownloadT);
     });
   }
 
@@ -315,8 +305,7 @@ class CurlFTPBackend implements FTPBackend {
     }
   }
 
-  String _scheme() =>
-      securityType == SecurityType.ftps ? 'ftps' : 'ftp';
+  String _scheme() => securityType == SecurityType.ftps ? 'ftps' : 'ftp';
 
   int _useSslValue() {
     if (securityType == SecurityType.ftp) {
@@ -371,10 +360,7 @@ class CurlFTPBackend implements FTPBackend {
     return url;
   }
 
-  T _withHandle<T>(
-    String url,
-    T Function(Pointer<Void> handle) action,
-  ) {
+  T _withHandle<T>(String url, T Function(Pointer<Void> handle) action) {
     final handle = _bindings.easyInit();
     if (handle == nullptr) {
       throw FTPConnectException('Failed to initialize curl');
@@ -391,17 +377,35 @@ class CurlFTPBackend implements FTPBackend {
 
       _bindings.setoptPointer(handle, _CurlOption.url, urlPtr.cast<Void>());
       _bindings.setoptPointer(
-          handle, _CurlOption.username, userPtr.cast<Void>());
+        handle,
+        _CurlOption.username,
+        userPtr.cast<Void>(),
+      );
       _bindings.setoptPointer(
-          handle, _CurlOption.password, passPtr.cast<Void>());
+        handle,
+        _CurlOption.password,
+        passPtr.cast<Void>(),
+      );
       _bindings.setoptLong(
-          handle, _CurlOption.timeoutMs, timeout.inMilliseconds);
+        handle,
+        _CurlOption.timeoutMs,
+        timeout.inMilliseconds,
+      );
       _bindings.setoptLong(
-          handle, _CurlOption.connectTimeoutMs, timeout.inMilliseconds);
+        handle,
+        _CurlOption.connectTimeoutMs,
+        timeout.inMilliseconds,
+      );
       _bindings.setoptLong(
-          handle, _CurlOption.sslVerifyPeer, verifyCertificate ? 1 : 0);
+        handle,
+        _CurlOption.sslVerifyPeer,
+        verifyCertificate ? 1 : 0,
+      );
       _bindings.setoptLong(
-          handle, _CurlOption.sslVerifyHost, verifyCertificate ? 2 : 0);
+        handle,
+        _CurlOption.sslVerifyHost,
+        verifyCertificate ? 2 : 0,
+      );
       _bindings.setoptLong(handle, _CurlOption.useSsl, _useSslValue());
       _bindings.setoptLong(handle, _CurlOption.sslSessionIdCache, 1);
       _bindings.setoptLong(handle, _CurlOption.ftpSslCcc, 0);
@@ -419,22 +423,18 @@ class CurlFTPBackend implements FTPBackend {
     if (commands.isEmpty) {
       return false;
     }
-    return _withHandle(
-      _buildUrlForDirectory(_currentDirectory),
-      (handle) {
-        final quote = _buildQuote(commands);
-        try {
-          _bindings.setoptPointer(
-              handle, _CurlOption.quote, quote.list);
-          _bindings.setoptLong(handle, _CurlOption.noBody, 1);
-          _bindings.setoptLong(handle, _CurlOption.noProgress, 1);
-          final result = _bindings.easyPerform(handle);
-          return result == _CurlCode.ok;
-        } finally {
-          quote.dispose();
-        }
-      },
-    );
+    return _withHandle(_buildUrlForDirectory(_currentDirectory), (handle) {
+      final quote = _buildQuote(commands);
+      try {
+        _bindings.setoptPointer(handle, _CurlOption.quote, quote.list);
+        _bindings.setoptLong(handle, _CurlOption.noBody, 1);
+        _bindings.setoptLong(handle, _CurlOption.noProgress, 1);
+        final result = _bindings.easyPerform(handle);
+        return result == _CurlCode.ok;
+      } finally {
+        quote.dispose();
+      }
+    });
   }
 
   _CurlQuoteList _buildQuote(List<String> commands) {
@@ -461,24 +461,28 @@ class CurlFTPBackend implements FTPBackend {
     Pointer<Utf8>? customPtr;
 
     try {
-      final result = _withHandle(
-        _buildUrlForDirectory(_currentDirectory),
-        (handle) {
+      final result = _withHandle(_buildUrlForDirectory(_currentDirectory), (
+        handle,
+      ) {
+        _bindings.setoptPointer(handle, _CurlOption.writeData, dataPtr);
+        _bindings.setoptPointer(
+          handle,
+          _CurlOption.writeFunction,
+          _writeCallbackPtr.cast<Void>(),
+        );
+        if (_listCommand == ListCommand.nlst) {
+          _bindings.setoptLong(handle, _CurlOption.dirListOnly, 1);
+        }
+        if (_listCommand == ListCommand.mlsd) {
+          customPtr = 'MLSD'.toNativeUtf8();
           _bindings.setoptPointer(
-              handle, _CurlOption.writeData, dataPtr);
-          _bindings.setoptPointer(
-              handle, _CurlOption.writeFunction, _writeCallbackPtr.cast<Void>());
-          if (_listCommand == ListCommand.nlst) {
-            _bindings.setoptLong(handle, _CurlOption.dirListOnly, 1);
-          }
-          if (_listCommand == ListCommand.mlsd) {
-            customPtr = 'MLSD'.toNativeUtf8();
-            _bindings.setoptPointer(
-                handle, _CurlOption.customRequest, customPtr!.cast<Void>());
-          }
-          return _bindings.easyPerform(handle);
-        },
-      );
+            handle,
+            _CurlOption.customRequest,
+            customPtr!.cast<Void>(),
+          );
+        }
+        return _bindings.easyPerform(handle);
+      });
       if (result != _CurlCode.ok) {
         throw FTPConnectException(
           'Curl list failed',
@@ -531,60 +535,77 @@ class _CurlBindings {
 
   late final int Function(int) _curlGlobalInit = Platform.isWindows
       ? _lib.lookupFunction<_CurlGlobalInitWinNative, _CurlGlobalInitDart>(
-          'curl_global_init')
+          'curl_global_init',
+        )
       : _lib.lookupFunction<_CurlGlobalInitNative, _CurlGlobalInitDart>(
-          'curl_global_init');
-  late final Pointer<Void> Function() _curlEasyInit =
-      _lib.lookupFunction<_CurlEasyInitNative, _CurlEasyInitDart>(
-          'curl_easy_init');
-  late final void Function(Pointer<Void>) _curlEasyCleanup =
-      _lib.lookupFunction<_CurlEasyCleanupNative, _CurlEasyCleanupDart>(
-          'curl_easy_cleanup');
-  late final int Function(Pointer<Void>) _curlEasyPerform =
-      _lib.lookupFunction<_CurlEasyPerformNative, _CurlEasyPerformDart>(
-          'curl_easy_perform');
-  late final Pointer<Utf8> Function(int) _curlEasyStrError =
-      _lib.lookupFunction<_CurlEasyStrErrorNative, _CurlEasyStrErrorDart>(
-          'curl_easy_strerror');
+          'curl_global_init',
+        );
+  late final Pointer<Void> Function() _curlEasyInit = _lib
+      .lookupFunction<_CurlEasyInitNative, _CurlEasyInitDart>('curl_easy_init');
+  late final void Function(Pointer<Void>) _curlEasyCleanup = _lib
+      .lookupFunction<_CurlEasyCleanupNative, _CurlEasyCleanupDart>(
+        'curl_easy_cleanup',
+      );
+  late final int Function(Pointer<Void>) _curlEasyPerform = _lib
+      .lookupFunction<_CurlEasyPerformNative, _CurlEasyPerformDart>(
+        'curl_easy_perform',
+      );
+  late final Pointer<Utf8> Function(int) _curlEasyStrError = _lib
+      .lookupFunction<_CurlEasyStrErrorNative, _CurlEasyStrErrorDart>(
+        'curl_easy_strerror',
+      );
 
-  late final int Function(Pointer<Void>, int, Pointer<Void>) _curlEasySetoptPtr =
-      _lib.lookupFunction<_CurlEasySetoptPtrNative, _CurlEasySetoptPtrDart>(
-          'curl_easy_setopt');
+  late final int Function(Pointer<Void>, int, Pointer<Void>)
+  _curlEasySetoptPtr = _lib
+      .lookupFunction<_CurlEasySetoptPtrNative, _CurlEasySetoptPtrDart>(
+        'curl_easy_setopt',
+      );
 
   late final int Function(Pointer<Void>, int, int) _curlEasySetoptLong =
       Platform.isWindows
-          ? _lib.lookupFunction<_CurlEasySetoptLongWinNative,
-              _CurlEasySetoptLongDart>('curl_easy_setopt')
-          : _lib.lookupFunction<_CurlEasySetoptLongNative,
-              _CurlEasySetoptLongDart>('curl_easy_setopt');
+      ? _lib.lookupFunction<
+          _CurlEasySetoptLongWinNative,
+          _CurlEasySetoptLongDart
+        >('curl_easy_setopt')
+      : _lib.lookupFunction<_CurlEasySetoptLongNative, _CurlEasySetoptLongDart>(
+          'curl_easy_setopt',
+        );
 
-  late final int Function(Pointer<Void>, int, int) _curlEasySetoptOffT =
-      _lib.lookupFunction<_CurlEasySetoptOffTNative, _CurlEasySetoptOffTDart>(
-          'curl_easy_setopt');
+  late final int Function(Pointer<Void>, int, int) _curlEasySetoptOffT = _lib
+      .lookupFunction<_CurlEasySetoptOffTNative, _CurlEasySetoptOffTDart>(
+        'curl_easy_setopt',
+      );
 
   late final Pointer<Void> Function(Pointer<Void>, Pointer<Utf8>)
-      _curlSlistAppend =
-      _lib.lookupFunction<_CurlSlistAppendNative, _CurlSlistAppendDart>(
-          'curl_slist_append');
-  late final void Function(Pointer<Void>) _curlSlistFreeAll =
-      _lib.lookupFunction<_CurlSlistFreeAllNative, _CurlSlistFreeAllDart>(
-          'curl_slist_free_all');
+  _curlSlistAppend = _lib
+      .lookupFunction<_CurlSlistAppendNative, _CurlSlistAppendDart>(
+        'curl_slist_append',
+      );
+  late final void Function(Pointer<Void>) _curlSlistFreeAll = _lib
+      .lookupFunction<_CurlSlistFreeAllNative, _CurlSlistFreeAllDart>(
+        'curl_slist_free_all',
+      );
 
   late final int Function(Pointer<Void>, int, Pointer<Int64>)
-      _curlEasyGetinfoOffT = _lib.lookupFunction<
-              _CurlEasyGetinfoOffTNative, _CurlEasyGetinfoOffTDart>(
-          'curl_easy_getinfo');
+  _curlEasyGetinfoOffT = _lib
+      .lookupFunction<_CurlEasyGetinfoOffTNative, _CurlEasyGetinfoOffTDart>(
+        'curl_easy_getinfo',
+      );
 
   late final int Function(Pointer<Void>, int, Pointer<Int32>)
-      _curlEasyGetinfoLongWin = Platform.isWindows
-          ? _lib.lookupFunction<_CurlEasyGetinfoLongWinNative,
-              _CurlEasyGetinfoLongWinDart>('curl_easy_getinfo')
-          : (Pointer<Void> _, int _, Pointer<Int32> _) => _CurlCode.ok;
+  _curlEasyGetinfoLongWin = Platform.isWindows
+      ? _lib.lookupFunction<
+          _CurlEasyGetinfoLongWinNative,
+          _CurlEasyGetinfoLongWinDart
+        >('curl_easy_getinfo')
+      : (Pointer<Void> _, int _, Pointer<Int32> _) => _CurlCode.ok;
   late final int Function(Pointer<Void>, int, Pointer<Int64>)
-      _curlEasyGetinfoLong = Platform.isWindows
-          ? (Pointer<Void> _, int _, Pointer<Int64> _) => _CurlCode.ok
-          : _lib.lookupFunction<_CurlEasyGetinfoLongNative,
-              _CurlEasyGetinfoLongDart>('curl_easy_getinfo');
+  _curlEasyGetinfoLong = Platform.isWindows
+      ? (Pointer<Void> _, int _, Pointer<Int64> _) => _CurlCode.ok
+      : _lib.lookupFunction<
+          _CurlEasyGetinfoLongNative,
+          _CurlEasyGetinfoLongDart
+        >('curl_easy_getinfo');
 
   void _ensureGlobalInit() {
     if (_globalInitialized) return;
@@ -645,8 +666,7 @@ class _CurlBindings {
     }
   }
 
-  String errorString(int code) =>
-      _curlEasyStrError(code).toDartString();
+  String errorString(int code) => _curlEasyStrError(code).toDartString();
 }
 
 class _CurlWriteContext {
@@ -703,7 +723,11 @@ final Pointer<NativeFunction<_CurlReadCallbackNative>> _readCallbackPtr =
     Pointer.fromFunction<_CurlReadCallbackNative>(_curlReadCallback, 0);
 
 int _curlWriteCallback(
-    Pointer<Uint8> ptr, int size, int nmemb, Pointer<Void> userdata) {
+  Pointer<Uint8> ptr,
+  int size,
+  int nmemb,
+  Pointer<Void> userdata,
+) {
   final context = _writeContexts[userdata.address];
   if (context == null) {
     return 0;
@@ -717,7 +741,11 @@ int _curlWriteCallback(
 }
 
 int _curlFileWriteCallback(
-    Pointer<Uint8> ptr, int size, int nmemb, Pointer<Void> userdata) {
+  Pointer<Uint8> ptr,
+  int size,
+  int nmemb,
+  Pointer<Void> userdata,
+) {
   final context = _downloadContexts[userdata.address];
   if (context == null) {
     return 0;
@@ -738,7 +766,11 @@ int _curlFileWriteCallback(
 }
 
 int _curlReadCallback(
-    Pointer<Uint8> ptr, int size, int nmemb, Pointer<Void> userdata) {
+  Pointer<Uint8> ptr,
+  int size,
+  int nmemb,
+  Pointer<Void> userdata,
+) {
   final context = _uploadContexts[userdata.address];
   if (context == null) {
     return 0;
@@ -761,11 +793,7 @@ int _curlReadCallback(
   }
 }
 
-void _reportProgress(
-  FileProgress? onProgress,
-  int transferred,
-  int total,
-) {
+void _reportProgress(FileProgress? onProgress, int transferred, int total) {
   if (onProgress == null) {
     return;
   }
@@ -824,10 +852,10 @@ class _CurlGlobal {
   static const int defaultInit = 3;
 }
 
-typedef _CurlWriteCallbackNative = IntPtr Function(
-    Pointer<Uint8>, IntPtr, IntPtr, Pointer<Void>);
-typedef _CurlReadCallbackNative = IntPtr Function(
-    Pointer<Uint8>, IntPtr, IntPtr, Pointer<Void>);
+typedef _CurlWriteCallbackNative =
+    IntPtr Function(Pointer<Uint8>, IntPtr, IntPtr, Pointer<Void>);
+typedef _CurlReadCallbackNative =
+    IntPtr Function(Pointer<Uint8>, IntPtr, IntPtr, Pointer<Void>);
 typedef _CurlGlobalInitNative = Int32 Function(IntPtr);
 typedef _CurlGlobalInitWinNative = Int32 Function(Int32);
 typedef _CurlGlobalInitDart = int Function(int);
@@ -839,35 +867,33 @@ typedef _CurlEasyPerformNative = Int32 Function(Pointer<Void>);
 typedef _CurlEasyPerformDart = int Function(Pointer<Void>);
 typedef _CurlEasyStrErrorNative = Pointer<Utf8> Function(Int32);
 typedef _CurlEasyStrErrorDart = Pointer<Utf8> Function(int);
-typedef _CurlEasySetoptPtrNative = Int32 Function(
-    Pointer<Void>, Int32, VarArgs<(Pointer<Void>,)>);
-typedef _CurlEasySetoptPtrDart = int Function(
-    Pointer<Void>, int, Pointer<Void>);
-typedef _CurlEasySetoptLongNative = Int32 Function(
-    Pointer<Void>, Int32, VarArgs<(IntPtr,)>);
-typedef _CurlEasySetoptLongWinNative = Int32 Function(
-    Pointer<Void>, Int32, VarArgs<(Int32,)>);
-typedef _CurlEasySetoptLongDart = int Function(
-    Pointer<Void>, int, int);
-typedef _CurlEasySetoptOffTNative = Int32 Function(
-    Pointer<Void>, Int32, VarArgs<(Int64,)>);
-typedef _CurlEasySetoptOffTDart = int Function(
-    Pointer<Void>, int, int);
-typedef _CurlSlistAppendNative = Pointer<Void> Function(
-    Pointer<Void>, Pointer<Utf8>);
-typedef _CurlSlistAppendDart = Pointer<Void> Function(
-    Pointer<Void>, Pointer<Utf8>);
+typedef _CurlEasySetoptPtrNative =
+    Int32 Function(Pointer<Void>, Int32, VarArgs<(Pointer<Void>,)>);
+typedef _CurlEasySetoptPtrDart =
+    int Function(Pointer<Void>, int, Pointer<Void>);
+typedef _CurlEasySetoptLongNative =
+    Int32 Function(Pointer<Void>, Int32, VarArgs<(IntPtr,)>);
+typedef _CurlEasySetoptLongWinNative =
+    Int32 Function(Pointer<Void>, Int32, VarArgs<(Int32,)>);
+typedef _CurlEasySetoptLongDart = int Function(Pointer<Void>, int, int);
+typedef _CurlEasySetoptOffTNative =
+    Int32 Function(Pointer<Void>, Int32, VarArgs<(Int64,)>);
+typedef _CurlEasySetoptOffTDart = int Function(Pointer<Void>, int, int);
+typedef _CurlSlistAppendNative =
+    Pointer<Void> Function(Pointer<Void>, Pointer<Utf8>);
+typedef _CurlSlistAppendDart =
+    Pointer<Void> Function(Pointer<Void>, Pointer<Utf8>);
 typedef _CurlSlistFreeAllNative = Void Function(Pointer<Void>);
 typedef _CurlSlistFreeAllDart = void Function(Pointer<Void>);
-typedef _CurlEasyGetinfoOffTNative = Int32 Function(
-    Pointer<Void>, Int32, VarArgs<(Pointer<Int64>,)>);
-typedef _CurlEasyGetinfoOffTDart = int Function(
-    Pointer<Void>, int, Pointer<Int64>);
-typedef _CurlEasyGetinfoLongNative = Int32 Function(
-    Pointer<Void>, Int32, VarArgs<(Pointer<Int64>,)>);
-typedef _CurlEasyGetinfoLongDart = int Function(
-    Pointer<Void>, int, Pointer<Int64>);
-typedef _CurlEasyGetinfoLongWinNative = Int32 Function(
-    Pointer<Void>, Int32, VarArgs<(Pointer<Int32>,)>);
-typedef _CurlEasyGetinfoLongWinDart = int Function(
-    Pointer<Void>, int, Pointer<Int32>);
+typedef _CurlEasyGetinfoOffTNative =
+    Int32 Function(Pointer<Void>, Int32, VarArgs<(Pointer<Int64>,)>);
+typedef _CurlEasyGetinfoOffTDart =
+    int Function(Pointer<Void>, int, Pointer<Int64>);
+typedef _CurlEasyGetinfoLongNative =
+    Int32 Function(Pointer<Void>, Int32, VarArgs<(Pointer<Int64>,)>);
+typedef _CurlEasyGetinfoLongDart =
+    int Function(Pointer<Void>, int, Pointer<Int64>);
+typedef _CurlEasyGetinfoLongWinNative =
+    Int32 Function(Pointer<Void>, Int32, VarArgs<(Pointer<Int32>,)>);
+typedef _CurlEasyGetinfoLongWinDart =
+    int Function(Pointer<Void>, int, Pointer<Int32>);

@@ -49,14 +49,14 @@ void main(List<String> arguments) async {
           final so = File('native/android/$abi/libcurl.so');
           if (so.existsSync()) {
             output.assets.code.add(
-            CodeAsset(
-              package: package,
-              name: 'libcurl.dart',
-              linkMode: DynamicLoadingBundled(),
-              file: so.uri,
-            ),
-          );
-        }
+              CodeAsset(
+                package: package,
+                name: 'libcurl.dart',
+                linkMode: DynamicLoadingBundled(),
+                file: so.uri,
+              ),
+            );
+          }
         }
         break;
       default:

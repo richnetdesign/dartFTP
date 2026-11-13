@@ -1,22 +1,31 @@
 name: ftpconnect
 description: Simple and robust dart FTP Connect Library to interact with FTP Servers.
-version: 2.0.9
+version: 3.0.0
 #author: Salim Lachdhaf
 homepage: https://github.com/salim-lachdhaf
 git: https://github.com/salim-lachdhaf/dartFTP
 repository: https://github.com/salim-lachdhaf/dartFTP
 
 environment:
-  sdk: '>=3.9.0 <4.0.0'
+  sdk: '>=3.10.0 <4.0.0'
 
 dependencies:
   path: ^1.9.1
-  intl: ^0.20.2
+  intl: ^0.20.3
   ffi: ^2.1.0
-  code_assets: ^1.0.0
-  hooks: ^1.0.0
+  code_assets: ^2.2.0
+  hooks: ^2.2.0
+  dartssh2: ^3.3.1
 
 dev_dependencies:
-  test: ^1.26.3
-  coverage: ^1.15.0
-  pana: ^0.22.22
+  test: ^1.31.2
+  coverage: ^1.15.1
+  pana: ^0.23.18
+  lints: ^6.1.0
+
+topics:
+  - sftp
+  - ftp
+  - ftpes
+  - ftps
+  - ftp-client
