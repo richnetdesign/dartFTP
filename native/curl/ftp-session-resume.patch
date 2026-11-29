@@ -1,0 +1,47 @@
+--- a/lib/vtls/openssl.c	2026-06-24 01:53:29.000000000 -0400
++++ b/lib/vtls/openssl.c	2026-11-29 17:41:46.562678564 -0500
+@@ -3340,6 +3340,44 @@
+   Curl_alpn_copy(&alpns, alpns_requested);
+ 
+   octx->reused_session = FALSE;
++
++  /*
++   * FTP data connections: offer the control connection's live TLS session
++   * for resumption. Some FTPS servers (e.g. vsftpd 3.0.3 on Bambu Lab
++   * printers) require TLS session reuse on data connections and refuse
++   * full handshakes with "SSL connection failed: session reuse required".
++   * The generic session cache cannot help here: sessions are only stored
++   * when connections close, and the data connection uses a different
++   * (PASV) port, so its cache key never matches the control connection.
++   * In modern curl the FTP data connection lives in the SECONDARYSOCKET
++   * cfilter chain of the same connectdata; the control chain is
++   * FIRSTSOCKET.
++   */
++  if((cf->sockindex == SECONDARYSOCKET) && data->conn &&
++     data->conn->scheme &&
++     ((data->conn->scheme->protocol) & (CURLPROTO_FTP | CURLPROTO_FTPS))) {
++    struct Curl_cfilter *control_cf = data->conn->cfilter[FIRSTSOCKET];
++    if(control_cf && (control_cf->cft->flags & CF_TYPE_SSL)) {
++      struct ssl_connect_data *control_ssl = control_cf->ctx;
++      struct ossl_ctx *control_octx =
++        (struct ossl_ctx *)control_ssl->backend;
++      if(control_octx && control_octx->ssl) {
++        SSL_SESSION *live_session = SSL_get1_session(control_octx->ssl);
++        if(live_session) {
++          if(SSL_set_session(octx->ssl, live_session)) {
++            infof(data,
++                  "SSL: offering control connection session for resumption "
++                  "on FTP data connection");
++          }
++          else {
++            infof(data,
++                  "SSL: control session not accepted for data connection");
++          }
++          SSL_SESSION_free(live_session);
++        }
++      }
++    }
++  }
+   if(Curl_ssl_scache_use(cf, data) && !conn_cfg->verifystatus) {
+     struct Curl_ssl_session *scs = NULL;
+ 

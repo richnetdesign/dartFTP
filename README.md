@@ -164,7 +164,9 @@ final ftpConnect = FTPConnect.withBackend(backend, user: 'user', pass: 'pass');
 await ftpConnect.connect();
 final listing = await ftpConnect.listDirectoryContent();
 ```
-### libcurl backend (list-only)
+### libcurl backend
+Supports listing, size/exist, download/upload, and basic file/directory
+operations (rename, delete, mkdir/rmdir) via libcurl.
 ```dart
 final backend = CurlFTPBackend(
   host: 'example.com',
